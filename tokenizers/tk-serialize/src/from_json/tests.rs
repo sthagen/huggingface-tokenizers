@@ -20,10 +20,11 @@ fn config<'a>(overrides: &'a [(&'a str, &'a str)]) -> String {
             .map_or(default, |(_, json)| *json)
     };
     format!(
-        r#"{{"version": "2.0", "added_tokens": {}, "normalizer": {}, "pre_tokenizer": {},
+        r#"{{"version": "2.0", "added_tokens": {}, "normalizer": {}, "piece_normalizer": {}, "pre_tokenizer": {},
             "post_processor": {}, "decoder": {}, "model": {}, "padding": {}}}"#,
         field("added_tokens", "[]"),
         field("normalizer", "null"),
+        field("piece_normalizer", "null"),
         field("pre_tokenizer", "null"),
         field("post_processor", "null"),
         field("decoder", "null"),
@@ -32,7 +33,7 @@ fn config<'a>(overrides: &'a [(&'a str, &'a str)]) -> String {
     )
 }
 
-/// The message from a config the reader must refuse. Not `unwrap_err`: `PipelineTokenizer` has no
+/// The message from a config the reader must refuse. Not `unwrap_err`: `Tokenizer` has no
 /// `Debug`, which is what that would need on the `Ok` side.
 fn read_err(text: &str) -> String {
     match from_json(text) {
@@ -49,8 +50,57 @@ fn ids(text: &str, input: &str) -> Vec<u32> {
         .unwrap()
         .iter()
         .flat_map(|e| e.ids())
-        .map(|t| t.id())
+        .copied()
         .collect()
+}
+
+#[cfg(feature = "bpe")]
+#[test]
+fn kimi_han_categories_preserve_encoded_ids() {
+    let pre = serde_json::json!({
+        "type": "Split",
+        "pattern": {"Regex": bitcannon::regexes::KIMI_K2},
+        "behavior": "Isolated",
+        "invert": false
+    })
+    .to_string();
+    let model = serde_json::json!({
+        "type": "BPE", "byte_level": false,
+        "vocab": {
+            "1": 0, "〇": 1, "1〇": 2, "⺀": 3, " ": 4, " ⺀": 5,
+            "!": 6, " !": 7, " !⺀": 8, "a": 9, "\u{16FE2}": 10,
+            "\u{16FF0}": 11, "a\u{16FF0}": 12, "\u{16FE2}a": 13
+        },
+        "merges": [["1", "〇"], [" ", "⺀"], [" ", "!"], [" !", "⺀"],
+            ["a", "\u{16FF0}"], ["\u{16FE2}", "a"]]
+    })
+    .to_string();
+    let json = config(&[("model", &model), ("pre_tokenizer", &pre)]);
+    for (text, expected) in [
+        ("1〇", vec![2]),
+        (" ⺀", vec![5]),
+        (" !⺀", vec![8]),
+        ("\u{16FE2}a", vec![10, 9]),
+        ("a\u{16FF0}", vec![9, 11]),
+    ] {
+        assert_eq!(ids(&json, text), expected, "{text:?}");
+    }
+}
+
+#[cfg(all(feature = "wordlevel", feature = "fancy-regex"))]
+#[test]
+fn generic_regex_split_encodes_from_json() {
+    let json = config(&[
+        (
+            "model",
+            r#"{"type": "WordLevel", "unk_token": "<unk>", "vocab": {"a": 0, "b": 1, "<unk>": 2}}"#,
+        ),
+        (
+            "pre_tokenizer",
+            r#"{"type": "Split", "pattern": {"Regex": " +"}, "behavior": "Removed", "invert": false}"#,
+        ),
+    ]);
+    assert_eq!(ids(&json, "a    b"), [0, 1]);
 }
 
 /// `(slot, json, text, ids)`: what a component does to an encode, which is the only thing a caller
@@ -116,8 +166,8 @@ const REFUSED: &[(&str, &str, &str)] = &[
         "merges": ["a b"]}"#, "[left, right] pair"),
     ("normalizer", r#"{"type": "Strip", "strip_left": true}"#, "strip_right"),
     ("normalizer", r#"{"type": "Invented"}"#, "`Invented` normalizer"),
-    ("normalizer", r#"{"type": "MetaspaceNormalizer", "replacement": "▁", "prepend": "sometimes",
-        "drop_whitespace": false}"#, "unknown metaspace prepend \"sometimes\""),
+    ("piece_normalizer", r#"{"type": "Metaspace", "replacement": "▁", "prepend": "sometimes"}"#,
+        "unknown metaspace prepend \"sometimes\""),
     ("pre_tokenizer", r#"{"type": "ByteLevel", "use_regex": true}"#, "`ByteLevel` pre-tokenizer"),
     ("pre_tokenizer", r#"{"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always"}"#,
         "`Metaspace` pre-tokenizer"),
@@ -213,6 +263,7 @@ fn padding_fixed_reads_back() {
 /// `crate::BASE64` is a spelled-out engine rather than `STANDARD`, purely so that decoding stays
 /// indifferent to padding the way `spm_precompiled`'s `base64` 0.13 was. That is the only decision
 /// left here -- swap the engine for `STANDARD` and this fails.
+#[cfg(feature = "normalizers")]
 #[test]
 fn a_charsmap_decodes_padded_or_not() {
     use base64::Engine as _;
@@ -253,13 +304,9 @@ fn byte_level_is_a_model_field_not_a_pre_tokenizer() {
     )]);
     let doc = Json::parse(&json).unwrap();
     let pretok = read_pre_tokenizer(doc.field("pre_tokenizer")).unwrap();
-    assert!(matches!(pretok, PipelinePreTokenizer::None));
-    // Where the flag *does* land is the model, which then wants every byte to be an atom. The
-    // four-token vocab above is not one, so this is refused for that reason and no other.
-    assert!(
-        read_err(&json).contains("byte-level vocabulary has no token for bytes"),
-        "not the byte-atom refusal"
-    );
+    assert!(matches!(pretok, PreTokenizer::None));
+    assert_eq!(ids(&json, "abab"), vec![3]);
+    assert_eq!(ids(&json, "ab-ab"), vec![3]);
 }
 
 /// One config per decoder variant, so a field rename fails here rather than silently producing a

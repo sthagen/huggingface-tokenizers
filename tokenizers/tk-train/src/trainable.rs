@@ -1,42 +1,61 @@
-use tk_encode::models::bpe::PipelineBPE;
+#[cfg(feature = "bpe")]
+use tk_encode::models::bpe::BPE;
+#[cfg(feature = "unigram")]
 use tk_encode::models::unigram::Unigram;
+#[cfg(feature = "wordlevel")]
 use tk_encode::models::wordlevel::WordLevel;
-use tk_encode::models::wordpiece::WordPiece;
+#[cfg(feature = "wordpiece")]
+use tk_encode::models::wordpiece::WordPieceConfig;
 
 use crate::Trainer;
-use crate::trainers::{
-    BpeTrainer, TrainerWrapper, UnigramTrainer, WordLevelTrainer, WordPieceTrainer,
-};
+#[cfg(feature = "bpe")]
+use crate::trainers::BpeTrainer;
+use crate::trainers::TrainerWrapper;
+#[cfg(feature = "unigram")]
+use crate::trainers::UnigramTrainer;
+#[cfg(feature = "wordlevel")]
+use crate::trainers::WordLevelTrainer;
+#[cfg(feature = "wordpiece")]
+use crate::trainers::WordPieceTrainer;
 
-/// One of the four trainable models, so that [`TrainerWrapper`] has a single `Model` to name.
+/// One of the trainable models compiled in, so that [`TrainerWrapper`] has a single `Model` to name.
 ///
 /// This is the dispatch half of what `tk-convert`'s `ModelWrapper` used to be. The other half was a
 /// hand-written `Deserialize` that read a legacy `model` object -- config-layer work that went with
 /// that crate's strip, and that a trainer never needed.
-/// No `Debug`/`Clone`: `PipelineBPE` derives neither, and no caller needs them.
+/// No `Debug`/`Clone`: `BPE` derives neither, and no caller needs them.
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 pub enum ModelWrapper {
-    BPE(PipelineBPE),
-    WordPiece(WordPiece),
+    #[cfg(feature = "bpe")]
+    BPE(BPE),
+    #[cfg(feature = "wordpiece")]
+    WordPiece(WordPieceConfig),
+    #[cfg(feature = "wordlevel")]
     WordLevel(WordLevel),
+    #[cfg(feature = "unigram")]
     Unigram(Unigram),
 }
 
-impl From<PipelineBPE> for ModelWrapper {
-    fn from(m: PipelineBPE) -> Self {
+#[cfg(feature = "bpe")]
+impl From<BPE> for ModelWrapper {
+    fn from(m: BPE) -> Self {
         Self::BPE(m)
     }
 }
-impl From<WordPiece> for ModelWrapper {
-    fn from(m: WordPiece) -> Self {
+#[cfg(feature = "wordpiece")]
+impl From<WordPieceConfig> for ModelWrapper {
+    fn from(m: WordPieceConfig) -> Self {
         Self::WordPiece(m)
     }
 }
+#[cfg(feature = "wordlevel")]
 impl From<WordLevel> for ModelWrapper {
     fn from(m: WordLevel) -> Self {
         Self::WordLevel(m)
     }
 }
+#[cfg(feature = "unigram")]
 impl From<Unigram> for ModelWrapper {
     fn from(m: Unigram) -> Self {
         Self::Unigram(m)
@@ -54,13 +73,15 @@ pub trait Trainable {
     fn get_trainer(&self) -> Self::Trainer;
 }
 
-impl Trainable for PipelineBPE {
+#[cfg(feature = "bpe")]
+impl Trainable for BPE {
     type Trainer = BpeTrainer;
     fn get_trainer(&self) -> BpeTrainer {
         BpeTrainer::default()
     }
 }
 
+#[cfg(feature = "unigram")]
 impl Trainable for Unigram {
     type Trainer = UnigramTrainer;
     fn get_trainer(&self) -> UnigramTrainer {
@@ -68,6 +89,7 @@ impl Trainable for Unigram {
     }
 }
 
+#[cfg(feature = "wordlevel")]
 impl Trainable for WordLevel {
     type Trainer = WordLevelTrainer;
     fn get_trainer(&self) -> WordLevelTrainer {
@@ -75,7 +97,8 @@ impl Trainable for WordLevel {
     }
 }
 
-impl Trainable for WordPiece {
+#[cfg(feature = "wordpiece")]
+impl Trainable for WordPieceConfig {
     type Trainer = WordPieceTrainer;
     fn get_trainer(&self) -> WordPieceTrainer {
         WordPieceTrainer::builder().build()
@@ -86,9 +109,13 @@ impl Trainable for ModelWrapper {
     type Trainer = TrainerWrapper;
     fn get_trainer(&self) -> TrainerWrapper {
         match self {
+            #[cfg(feature = "wordlevel")]
             Self::WordLevel(t) => t.get_trainer().into(),
+            #[cfg(feature = "wordpiece")]
             Self::WordPiece(t) => t.get_trainer().into(),
+            #[cfg(feature = "bpe")]
             Self::BPE(t) => t.get_trainer().into(),
+            #[cfg(feature = "unigram")]
             Self::Unigram(t) => t.get_trainer().into(),
         }
     }

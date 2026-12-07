@@ -1,15 +1,15 @@
 use crate::Trainer;
+use crate::progress::{ProgressBar, ProgressStyle};
 use ahash::{AHashMap, AHashSet};
 use log::debug;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::convert::Infallible;
 use std::convert::TryInto;
-use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
 use tk_encode::Result;
 use tk_encode::models::unigram::{lattice::Lattice, model::Unigram};
-use tk_encode::utils::parallelism::*;
-use tk_encode::utils::progress::{ProgressBar, ProgressStyle};
+use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
 
 // A token and a score
 type SentencePiece = (String, f64);
@@ -33,6 +33,7 @@ fn digamma(mut x: f64) -> f64 {
 }
 
 #[derive(thiserror::Error, Debug)]
+#[non_exhaustive]
 pub enum UnigramTrainerError {
     #[error("The vocabulary is not large enough to contain all chars")]
     VocabularyTooSmall,
@@ -180,11 +181,7 @@ impl UnigramTrainer {
         // care of within pre_tokenizers.
         // https://github.com/google/sentencepiece/blob/26be9516cd81d5315ee31c48d2438018e0eab879/src/trainer_interface.cc#L203
         let n = char_string.len();
-        if char_string.is_empty() || n > self.max_piece_length {
-            return false;
-        }
-
-        true
+        !(char_string.is_empty() || n > self.max_piece_length)
     }
 
     fn finalize(&self, model: Unigram, required_chars: AHashSet<String>) -> Result<Unigram> {
@@ -392,10 +389,10 @@ impl UnigramTrainer {
         // Second, segments all sentences to compute likelihood
         // with a unigram language model. inverted[i] stores
         // the set of sentence index where the sentencepieces[i] appears.
-        let chunk_size = std::cmp::max(sentences.len() / current_num_threads(), 1);
+        let chunk_size = std::cmp::max(sentences.len() / rayon::current_num_threads(), 1);
         let indexed_sentences: Vec<(usize, &Sentence)> = sentences.iter().enumerate().collect();
         let collected: (f64, Vec<f64>, Vec<Vec<usize>>) = indexed_sentences
-            .maybe_par_chunks(chunk_size)
+            .par_chunks(chunk_size)
             .map(|enumerated_sentence_count_chunk| {
                 let mut vsum = 0.0;
                 let mut freq: Vec<f64> = vec![0.0; pieces.len()];
@@ -526,9 +523,9 @@ impl UnigramTrainer {
     fn run_e_step(&self, model: &Unigram, sentences: &[Sentence]) -> (f64, u32, Vec<f64>) {
         let all_sentence_freq: u32 = sentences.iter().map(|(_a, b)| *b).sum();
 
-        let chunk_size = std::cmp::max(sentences.len() / current_num_threads(), 1);
+        let chunk_size = std::cmp::max(sentences.len() / rayon::current_num_threads(), 1);
         let collected: (f64, u32, Vec<f64>) = sentences
-            .maybe_par_chunks(chunk_size)
+            .par_chunks(chunk_size)
             .map(|sentences_chunk| {
                 let mut expected: Vec<f64> = vec![0.0; model.len()];
                 let mut objs: f64 = 0.0;
@@ -707,7 +704,7 @@ impl Trainer for UnigramTrainer {
         F: Fn(&str) -> Result<Vec<String>> + Sync,
     {
         let words: Result<AHashMap<String, u32>> = iterator
-            .maybe_par_bridge()
+            .par_bridge()
             .map(|sequence| {
                 let words = process(sequence.as_ref())?;
                 let mut map = AHashMap::new();
